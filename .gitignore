@@ -1,0 +1,71 @@
+# ==========================
+# 🔒 MEMORY MATCH GAME (.gitignore)
+# Secure & optimized for Flutter + AdMob + Android Studio
+# ==========================
+
+# --- System / Editor junk ---
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+Thumbs.db
+ehthumbs.db
+Icon?
+
+# --- IntelliJ / Android Studio ---
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# --- VSCode ---
+.vscode/
+
+# --- Flutter / Dart / Pub related ---
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+build/
+coverage/
+**/ios/Flutter/.last_build_id
+**/doc/api/
+app.*.symbols
+app.*.map.json
+
+# --- Android ---
+/android/app/debug
+/android/app/profile
+/android/app/release
+
+# 🔒 Local SDK / Keys (PRIVATE)
+**/local.properties
+**/key.properties
+**/app-release.keystore
+
+# 🔒 Firebase / Google Services (PRIVATE)
+**/google-services.json
+**/GoogleService-Info.plist
+
+# --- OS Specific ---
+*.exe
+*.dll
+*.so
+*.dylib
+*.lock
+*.tmp
+
+# --- macOS / Linux ---
+.DS_Store
+.AppleDouble
+.LSOverride
+.Trashes
+.idea/

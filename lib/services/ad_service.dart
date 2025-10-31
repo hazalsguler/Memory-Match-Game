@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
+import 'package:flutter/foundation.dart'; // VoidCallback için
 
 class AdService {
   // =========================
@@ -91,7 +93,8 @@ class AdService {
   // =========================
   static RewardedAd? _rewardedAd;
 
-  static void loadRewardedAd() {
+  static Future<void> loadRewardedAd() async {
+    final completer = Completer<void>();
     RewardedAd.load(
       adUnitId: 'ca-app-pub-3940256099942544/5224354917', // ✅ Test ID
       request: const AdRequest(),
@@ -99,35 +102,47 @@ class AdService {
         onAdLoaded: (ad) {
           _rewardedAd = ad;
           print("✅ Ödüllü reklam yüklendi");
+          completer.complete();
         },
         onAdFailedToLoad: (error) {
           print("❌ Ödüllü reklam yüklenemedi: $error");
           _rewardedAd = null;
+          completer.complete();
         },
       ),
     );
+    return completer.future;
   }
 
-  static void showRewardedAd({Function()? onRewardEarned}) {
-    if (_rewardedAd == null) {
+  static void showRewardedAd({
+    required VoidCallback onRewardEarned,
+    VoidCallback? onClosed,
+  }) {
+    final ad = _rewardedAd;
+    if (ad == null) {
       print("⚠️ Ödüllü reklam hazır değil");
+      onClosed?.call();
       return;
     }
 
-    _rewardedAd!.fullScreenContentCallback = FullScreenContentCallback(
-      onAdDismissedFullScreenContent: (ad) {
-        ad.dispose();
+    ad.fullScreenContentCallback = FullScreenContentCallback(
+      onAdDismissedFullScreenContent: (a) {
+        a.dispose();
+        _rewardedAd = null;
         loadRewardedAd(); // bir sonrakini hazırla
+        onClosed?.call();
       },
-      onAdFailedToShowFullScreenContent: (ad, error) {
-        ad.dispose();
+      onAdFailedToShowFullScreenContent: (a, error) {
+        a.dispose();
+        _rewardedAd = null;
         loadRewardedAd();
+        onClosed?.call();
       },
     );
 
-    _rewardedAd!.show(onUserEarnedReward: (ad, reward) {
+    ad.show(onUserEarnedReward: (a, reward) {
       print("🎁 Kullanıcı ödül kazandı: ${reward.amount}");
-      if (onRewardEarned != null) onRewardEarned();
+      onRewardEarned();
     });
 
     _rewardedAd = null;

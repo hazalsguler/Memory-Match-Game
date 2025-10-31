@@ -6,6 +6,7 @@ class UserDataService {
   static int getCoins() => _box.get('coins', defaultValue: 0);
   static void addCoins(int amount) => _box.put('coins', getCoins() + amount);
 
+
   static int getLevel() => _box.get('level', defaultValue: 1);
   static void increaseLevel() => _box.put('level', getLevel() + 1);
 

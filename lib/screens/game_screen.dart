@@ -11,7 +11,6 @@ import 'home_screen.dart';
 
 class GameScreen extends StatefulWidget {
   const GameScreen({super.key});
-
   @override
   State<GameScreen> createState() => _GameScreenState();
 }
@@ -26,6 +25,10 @@ class _GameScreenState extends State<GameScreen> {
   bool isChecking = false;
   bool autoMatchUsed = false;
   int extraTimeCost = 50;
+
+  bool _adUiLocked = false;
+  bool _dismissDialogAfterAd = false;
+
   late ConfettiController _confettiController;
 
   @override
@@ -36,11 +39,88 @@ class _GameScreenState extends State<GameScreen> {
     _resetTimeForLevel();
     _showAllCardsTemporarily();
 
-    // ✅ Reklam yükleme
     AdService.loadRewardedAd();
     AdService.loadInterstitialAd();
   }
 
+  // ================= TIMER =================
+  void _pauseTimer() {
+    timer?.cancel();
+  }
+
+  void _resumeTimer() {
+    if (gameOver || timeLeft <= 0) return;
+    timer?.cancel();
+    timer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted || _adUiLocked) return;
+      setState(() {
+        if (timeLeft > 0) {
+          timeLeft--;
+        } else {
+          gameOver = true;
+          timer?.cancel();
+          _showGameOverDialog();
+          AdService.showInterstitialAd();
+        }
+      });
+    });
+  }
+
+  // ============ REKLAM ============
+  Future<void> _showRewardedAdSafely({
+    required VoidCallback onRewardEarned,
+  }) async {
+    _pauseTimer();
+    _lockAdUi(true);
+
+    try {
+      AdService.showRewardedAd(
+        onRewardEarned: onRewardEarned,
+        onClosed: () {
+          _lockAdUi(false);
+          if (_dismissDialogAfterAd) {
+            _dismissTopDialog();
+            _dismissDialogAfterAd = false;
+          }
+          if (!gameOver && timeLeft > 0) _resumeTimer();
+        },
+      );
+    } catch (_) {
+      try {
+        await AdService.loadRewardedAd();
+        AdService.showRewardedAd(
+          onRewardEarned: onRewardEarned,
+          onClosed: () {
+            _lockAdUi(false);
+            if (_dismissDialogAfterAd) {
+              _dismissTopDialog();
+              _dismissDialogAfterAd = false;
+            }
+            if (!gameOver && timeLeft > 0) _resumeTimer();
+          },
+        );
+      } catch (_) {
+        _lockAdUi(false);
+        if (_dismissDialogAfterAd) {
+          _dismissTopDialog();
+          _dismissDialogAfterAd = false;
+        }
+        if (!gameOver && timeLeft > 0) _resumeTimer();
+      }
+    }
+  }
+
+  void _lockAdUi(bool lock) {
+    if (!mounted) return;
+    setState(() => _adUiLocked = lock);
+  }
+
+  void _dismissTopDialog() {
+    final nav = Navigator.of(context, rootNavigator: true);
+    if (nav.canPop()) nav.pop();
+  }
+
+  // ================= GAME =================
   void _generateCards() {
     final level = UserDataService.getLevel();
     final baseEmojis = [
@@ -59,11 +139,7 @@ class _GameScreenState extends State<GameScreen> {
 
   void _resetTimeForLevel() {
     final level = UserDataService.getLevel();
-    if (level <= 5) {
-      timeLeft = 60 - ((level - 1) * 5);
-    } else {
-      timeLeft = 40;
-    }
+    timeLeft = level <= 5 ? 60 - ((level - 1) * 5) : 40;
   }
 
   void _showAllCardsTemporarily() {
@@ -71,28 +147,12 @@ class _GameScreenState extends State<GameScreen> {
     Future.delayed(const Duration(seconds: 3), () {
       if (!mounted) return;
       setState(() => cards.forEach((c) => c.isFlipped = false));
-      _startTimer();
-    });
-  }
-
-  void _startTimer() {
-    timer?.cancel();
-    timer = Timer.periodic(const Duration(seconds: 1), (t) {
-      if (!mounted) return;
-      setState(() {
-        if (timeLeft > 0) {
-          timeLeft--;
-        } else {
-          gameOver = true;
-          timer?.cancel();
-          _showGameOverDialog();
-          AdService.showInterstitialAd(); // ⛔ Süre bitince geçiş reklamı
-        }
-      });
+      _resumeTimer();
     });
   }
 
   void _onCardTap(GameCardModel card) {
+    if (_adUiLocked) return;
     if (gameOver || isChecking || card.isFlipped || card.isMatched) return;
 
     setState(() {
@@ -126,96 +186,132 @@ class _GameScreenState extends State<GameScreen> {
       if (cards.every((c) => c.isMatched)) {
         timer?.cancel();
         _confettiController.play();
+        AudioService.playEffect('win');
         _showWinDialog();
       }
     });
   }
 
-  Future<void> _goHome() async {
-    if (!mounted) return;
-    final rootNav = Navigator.of(context, rootNavigator: true);
-    if (rootNav.canPop()) rootNav.pop();
-    await Future.delayed(const Duration(milliseconds: 50));
-    if (!mounted) return;
-    rootNav.pushAndRemoveUntil(
-      MaterialPageRoute(builder: (_) => const HomeScreen()),
-          (_) => false,
-    );
-  }
+  // ================= POWERUPS =================
+  void _buyExtraTime() async {
+    if (_adUiLocked) return;
 
-  Future<void> _retryLevel() async {
-    if (!mounted) return;
-    final rootNav = Navigator.of(context, rootNavigator: true);
-    if (rootNav.canPop()) rootNav.pop();
-    await Future.delayed(const Duration(milliseconds: 50));
-    if (!mounted) return;
-    Navigator.pushReplacement(
-      context,
-      MaterialPageRoute(builder: (_) => const GameScreen()),
-    );
-  }
-
-  void _buyExtraTime() {
     final coins = UserDataService.getCoins();
     if (coins >= extraTimeCost) {
-      UserDataService.addCoins(-extraTimeCost);
+      // ÖNEMLİ: Ödenen tutarı UI mesajı için sabitle
+      final int costPaid = extraTimeCost;
+
+      UserDataService.addCoins(-costPaid);
       setState(() {
         timeLeft += 10;
-        gameOver = false;
-        extraTimeCost = 100;
+        gameOver = false;        // oyun bitti durumundan çık
+        extraTimeCost = 100;     // sonraki coin fiyatı (senin mevcut mantığın)
       });
-      _startTimer();
+
+      // Eğer bu akış Game Over dialog içindeysek, dialogu KAPAT
+      _dismissTopDialog();
+
+      // Sayaç tekrar aksın
+      _resumeTimer();
+
+      // Doğru tutarla kullanıcıya bildirim
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text("+10 saniye eklendi ⏱️ (−$extraTimeCost💰)")),
+        SnackBar(content: Text("+10 saniye eklendi ⏱️ (−$costPaid💰)")),
       );
+
       AudioService.playEffect('win');
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text("Yetersiz coin 💰"),
-          backgroundColor: Colors.redAccent,
-        ),
+      // Coin yetmezse reklam akışı
+      _showWatchAdDialog(
+        title: "Yetersiz Coin 💰",
+        message: "Reklam izleyerek +10 saniye kazanmak ister misin?",
+        onRewardEarned: () {
+          setState(() {
+            timeLeft += 10;
+            gameOver = false;
+          });
+          // Reklam kapanınca _showRewardedAdSafely içinde timer zaten devam edecek
+        },
       );
     }
   }
 
-  void _buyAutoMatch() {
+  void _buyAutoMatch() async {
+    if (_adUiLocked) return;
     if (autoMatchUsed) return;
     final coins = UserDataService.getCoins();
     if (coins >= 100) {
       UserDataService.addCoins(-100);
-      final unmatched = cards.where((c) => !c.isMatched).toList();
-      if (unmatched.length >= 2) {
-        final random = Random();
-        final chosen = unmatched[random.nextInt(unmatched.length)];
-        final match = unmatched.firstWhere(
-              (c) => c != chosen && c.emoji == chosen.emoji,
-          orElse: () => unmatched.first,
-        );
-        setState(() {
-          chosen.isMatched = true;
-          match.isMatched = true;
-          chosen.isFlipped = true;
-          match.isFlipped = true;
-          score += 10;
-          autoMatchUsed = true;
-          gameOver = false;
-        });
-        AudioService.playEffect('win');
-        if (cards.every((c) => c.isMatched)) {
-          timer?.cancel();
-          _confettiController.play();
-          _showWinDialog();
-        }
-      }
+      _autoMatch();
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text("Yetersiz coin 💰 (100 coin gerekli)"),
-          backgroundColor: Colors.redAccent,
-        ),
+      _showWatchAdDialog(
+        title: "Yetersiz Coin 💰",
+        message: "Reklam izleyerek otomatik eşleşme ister misin?",
+        onRewardEarned: _autoMatch,
       );
     }
+  }
+
+  void _autoMatch() {
+    final unmatched = cards.where((c) => !c.isMatched).toList();
+    if (unmatched.length >= 2) {
+      final rnd = Random();
+      final chosen = unmatched[rnd.nextInt(unmatched.length)];
+      final match = unmatched.firstWhere(
+            (c) => c != chosen && c.emoji == chosen.emoji,
+        orElse: () => unmatched.first,
+      );
+      setState(() {
+        chosen.isMatched = true;
+        match.isMatched = true;
+        chosen.isFlipped = true;
+        match.isFlipped = true;
+        score += 10;
+        autoMatchUsed = true;
+        gameOver = false;
+      });
+      AudioService.playEffect('win');
+      if (cards.every((c) => c.isMatched)) {
+        timer?.cancel();
+        _confettiController.play();
+        _showWinDialog();
+      }
+    }
+  }
+
+  // ================= DIALOGS =================
+  void _showWatchAdDialog({
+    required String title,
+    required String message,
+    required VoidCallback onRewardEarned,
+  }) async {
+    _pauseTimer();
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
+        content: Text(message, style: const TextStyle(fontSize: 16)),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.pop(context);
+              _resumeTimer();
+            },
+            child: const Text("Vazgeç"),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              _dismissDialogAfterAd = gameOver;
+              Navigator.pop(context);
+              await _showRewardedAdSafely(onRewardEarned: onRewardEarned);
+            },
+            child: const Text("🎥 Reklam İzle ve Kazan"),
+          ),
+        ],
+      ),
+    );
   }
 
   void _showGameOverDialog() {
@@ -232,10 +328,8 @@ class _GameScreenState extends State<GameScreen> {
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                'Skorun: $score\nCoin: ${UserDataService.getCoins()}',
-                style: const TextStyle(fontSize: 16),
-              ),
+              Text('Skorun: $score\nCoin: ${UserDataService.getCoins()}',
+                  style: const TextStyle(fontSize: 16)),
               const SizedBox(height: 12),
               ElevatedButton.icon(
                 icon: const Icon(Icons.add_alarm),
@@ -260,15 +354,9 @@ class _GameScreenState extends State<GameScreen> {
             ],
           ),
           actions: [
-            TextButton(
-              onPressed: _goHome,
-              child: const Text('🏠 Ana Menü', style: TextStyle(fontSize: 16)),
-            ),
+            TextButton(onPressed: _goHome, child: const Text('🏠 Ana Menü')),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.redAccent,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
               onPressed: _retryLevel,
               child: const Text('🔁 Tekrar Dene'),
             ),
@@ -290,58 +378,59 @@ class _GameScreenState extends State<GameScreen> {
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
           backgroundColor: Colors.green.shade50,
           title: const Text('🏆 Tebrikler!', style: TextStyle(fontWeight: FontWeight.bold)),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                'Tüm kartları eşleştirdin!\n'
-                    'Skor: $score\n'
-                    'Coin: ${UserDataService.getCoins()}\n'
-                    'Yeni Seviye: ${UserDataService.getLevel()}',
-                style: const TextStyle(fontSize: 16),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 16),
-              ElevatedButton.icon(
-                icon: const Icon(Icons.play_circle_fill),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.amber,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                ),
-                onPressed: () {
-                  AdService.showRewardedAd(onRewardEarned: () {
-                    UserDataService.addCoins(20);
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text("🎁 20 coin kazandın!")),
-                    );
-                  });
-                },
-                label: const Text("Ek Coin Kazan (Reklam İzle) 💰"),
-              ),
-            ],
+          content: Text(
+            'Tüm kartları eşleştirdin!\n'
+                'Skor: $score\n'
+                'Coin: ${UserDataService.getCoins()}\n'
+                'Yeni Seviye: ${UserDataService.getLevel()}',
+            style: const TextStyle(fontSize: 16),
           ),
           actions: [
-            TextButton(
-              onPressed: _goHome,
-              child: const Text('🏠 Ana Menü', style: TextStyle(fontSize: 16)),
-            ),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.green[600],
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
+              onPressed: () async {
+                _dismissDialogAfterAd = false;
+                await _showRewardedAdSafely(onRewardEarned: () {
+                  UserDataService.addCoins(20);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text("🎁 20 coin kazandın!")),
+                  );
+                });
+              },
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.amber),
+              child: const Text("🎥 Reklam İzle Coin Kazan"),
+            ),
+            TextButton(onPressed: _goHome, child: const Text('🏠 Ana Menü')),
+            ElevatedButton(
               onPressed: _retryLevel,
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
               child: const Text('➡️ Sonraki Seviye'),
             ),
           ],
         ),
       );
-
-      // ✅ Otomatik geçiş reklamı tetikle
-      AdService.showInterstitialAd();
     });
   }
 
+  // ================= NAV =================
+  Future<void> _goHome() async {
+    if (!mounted) return;
+    final rootNav = Navigator.of(context, rootNavigator: true);
+    if (rootNav.canPop()) rootNav.pop();
+    await Future.delayed(const Duration(milliseconds: 50));
+    if (!mounted) return;
+    rootNav.pushAndRemoveUntil(
+      MaterialPageRoute(builder: (_) => const HomeScreen()),
+          (_) => false,
+    );
+  }
+
+  Future<void> _retryLevel() async {
+    if (!mounted) return;
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(builder: (_) => const GameScreen()),
+    );
+  }
 
   @override
   void dispose() {
@@ -350,9 +439,57 @@ class _GameScreenState extends State<GameScreen> {
     super.dispose();
   }
 
+  // ================= UI / GRID =================
+
+  // Seviye arttıkça kartı içerde ufalatan ölçek (0.80..0.95 arası)
+  double _cardScaleForLevel(int level) {
+    final s = 0.95 - (level - 1) * 0.025; // her seviye ~%2.5 küçült
+    if (s < 0.80) return 0.80;
+    if (s > 0.95) return 0.95;
+    return s;
+  }
+
+  // Gerçek iç alana sığan sütunu seç (taşma yok)
+  int _pickColumnsFit({
+    required double innerWidth,
+    required double innerHeight,
+    required int totalCards,
+    double spacing = 8.0,
+    double outerPadding = 8.0,
+    int minCols = 2,
+    int maxCols = 12,
+  }) {
+    final availW = _max0(innerWidth - outerPadding * 2);
+    final availH = _max0(innerHeight - outerPadding * 2);
+
+    int bestCols = minCols;
+    double bestCell = -1;
+
+    for (int cols = minCols; cols <= maxCols; cols++) {
+      final rows = (totalCards / cols).ceil();
+      final cellW = (availW - spacing * (cols - 1)) / cols;
+      if (cellW <= 0) continue;
+
+      final cellH = cellW; // kare
+      final requiredHeight = rows * cellH + (rows - 1) * spacing + outerPadding * 2;
+
+      if (requiredHeight <= innerHeight + 0.1) {
+        if (cellW > bestCell) {
+          bestCell = cellW;
+          bestCols = cols;
+        }
+      }
+    }
+    // hiçbiri sığmazsa: yine de maksimum sütunu ver (en küçük hücre)
+    return bestCell > 0 ? bestCols : maxCols;
+  }
+
+  double _max0(double v) => v < 0 ? 0 : v;
+
   @override
   Widget build(BuildContext context) {
     final level = UserDataService.getLevel();
+    final totalCards = cards.length;
 
     return Stack(
       children: [
@@ -368,43 +505,29 @@ class _GameScreenState extends State<GameScreen> {
             child: SafeArea(
               child: Column(
                 children: [
-                  // ✅ OVERFLOW DÜZELTİLDİ
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        Flexible(
-                          flex: 1,
-                          child: Text('⭐ Seviye $level',
-                              overflow: TextOverflow.ellipsis,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text('⭐ Seviye $level',
                               style: const TextStyle(color: Colors.white, fontSize: 18)),
-                        ),
-                        Flexible(
-                          flex: 2,
-                          child: SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Text('⏱️ $timeLeft sn',
-                                    style: const TextStyle(color: Colors.white, fontSize: 18)),
-                                const SizedBox(width: 8),
-                                _powerUpButton(Icons.add_alarm, "+10s", Colors.orange, _buyExtraTime),
-                                const SizedBox(width: 6),
-                                _powerUpButton(Icons.bolt, "⚡", Colors.blueAccent, _buyAutoMatch),
-                              ],
-                            ),
+                          Row(
+                            children: [
+                              Text('⏱️ $timeLeft sn',
+                                  style: const TextStyle(color: Colors.white, fontSize: 18)),
+                              const SizedBox(width: 8),
+                              _powerUpButton(Icons.add_alarm, "+10s", Colors.orange, _buyExtraTime),
+                              const SizedBox(width: 6),
+                              _powerUpButton(Icons.bolt, "⚡", Colors.blueAccent, _buyAutoMatch),
+                            ],
                           ),
-                        ),
-                        Flexible(
-                          flex: 1,
-                          child: Text('💰 ${UserDataService.getCoins()}',
-                              overflow: TextOverflow.ellipsis,
+                          Text('💰 ${UserDataService.getCoins()}',
                               style: const TextStyle(color: Colors.white, fontSize: 18)),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                   Expanded(
@@ -417,19 +540,51 @@ class _GameScreenState extends State<GameScreen> {
                           borderRadius: BorderRadius.circular(16),
                           border: Border.all(color: Colors.white.withOpacity(0.25)),
                         ),
-                        child: GridView.builder(
-                          padding: const EdgeInsets.all(8),
-                          itemCount: cards.length,
-                          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: 4,
-                            mainAxisSpacing: 8,
-                            crossAxisSpacing: 8,
-                            childAspectRatio: 1,
-                          ),
-                          itemBuilder: (context, index) => GameCard(
-                            card: cards[index],
-                            onTap: () => _onCardTap(cards[index]),
-                          ),
+                        child: LayoutBuilder(
+                          builder: (context, constraints) {
+                            final maxW = constraints.maxWidth;
+                            final maxH = constraints.maxHeight;
+
+                            // Daha fazla sıkışma için yüksek seviyelerde spacing'i de azalt
+                            final baseSpacing = 8.0;
+                            final spacing = level >= 6 ? 6.0 : baseSpacing;
+                            const gridOuterPad = 8.0;
+
+                            final cols = _pickColumnsFit(
+                              innerWidth: maxW,
+                              innerHeight: maxH,
+                              totalCards: totalCards,
+                              spacing: spacing,
+                              outerPadding: gridOuterPad,
+                              minCols: 2,
+                              maxCols: 12,
+                            );
+
+                            final scale = _cardScaleForLevel(level);
+
+                            return GridView.builder(
+                              padding: const EdgeInsets.all(gridOuterPad),
+                              physics: const NeverScrollableScrollPhysics(),
+                              itemCount: totalCards,
+                              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: cols,
+                                mainAxisSpacing: spacing,
+                                crossAxisSpacing: spacing,
+                                childAspectRatio: 1,
+                              ),
+                              itemBuilder: (context, index) => AspectRatio(
+                                aspectRatio: 1,
+                                child: FractionallySizedBox(
+                                  widthFactor: scale,
+                                  heightFactor: scale,
+                                  child: GameCard(
+                                    card: cards[index],
+                                    onTap: () => _adUiLocked ? null : _onCardTap(cards[index]),
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
                         ),
                       ),
                     ),
@@ -441,9 +596,7 @@ class _GameScreenState extends State<GameScreen> {
                       children: [
                         Text('Skor: $score',
                             style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 18,
-                                fontWeight: FontWeight.bold)),
+                                color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
                         const Text('🧠 Hafızanı test et!',
                             style: TextStyle(color: Colors.white70, fontSize: 16)),
                       ],
@@ -463,13 +616,17 @@ class _GameScreenState extends State<GameScreen> {
             colors: const [Colors.green, Colors.yellow, Colors.orange, Colors.white],
           ),
         ),
+        if (_adUiLocked) ...[
+          const ModalBarrier(dismissible: false, color: Colors.black26),
+          const Center(child: CircularProgressIndicator()),
+        ],
       ],
     );
   }
 
   Widget _powerUpButton(IconData icon, String label, Color color, VoidCallback onPressed) {
     return InkWell(
-      onTap: onPressed,
+      onTap: _adUiLocked ? null : onPressed,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         decoration: BoxDecoration(
